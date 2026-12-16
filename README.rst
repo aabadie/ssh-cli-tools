@@ -239,9 +239,9 @@ you want to launch a script in background on the SSH frontend.
    :alt: PyPI package status
 
 .. |CI| image:: https://github.com/iot-lab/ssh-cli-tools/workflows/CI/badge.svg
-    :target: https://github.com/iot-lab/ssh-cli-tools/actions?query=workflow%3ACI+branch%3Amaster
+    :target: https://github.com/iot-lab/ssh-cli-tools/actions?query=workflow%3ACI+branch%3Amain
     :alt: CI status
 
-.. |Codecov| image:: https://codecov.io/gh/iot-lab/ssh-cli-tools/branch/master/graph/badge.svg
-   :target: https://codecov.io/gh/iot-lab/ssh-cli-tools/branch/master
+.. |Codecov| image:: https://codecov.io/gh/iot-lab/ssh-cli-tools/branch/main/graph/badge.svg
+   :target: https://codecov.io/gh/iot-lab/ssh-cli-tools/branch/main
    :alt: Codecov coverage status
