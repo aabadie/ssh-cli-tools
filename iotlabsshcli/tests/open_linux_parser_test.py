@@ -292,6 +292,17 @@ class TestMainNodeParser(MainMock):
         self.assertEqual(args[1], None)
         self.assertEqual(args[2], None)
 
+    def test_user_position(self) -> None:
+        """-u and -p before the sub-command, after it, or not given."""
+        parser = open_linux_parser.parse_options()
+        user = ["-u", "jdoe", "-p", "secret"]
+        for args in (user + ["reset"], ["reset"] + user, ["-u", "other"] + ["reset"] + user):
+            opts = parser.parse_args(args)
+            self.assertEqual((opts.username, opts.password), ("jdoe", "secret"), args)
+
+        opts = parser.parse_args(["reset"])
+        self.assertEqual((opts.username, opts.password), (None, None))
+
     @patch("iotlabsshcli._deprecated.deprecate_cmd")
     def test_open_a8_cli_entry_point(self, mock_deprecate: Any) -> None:
         """open_a8_cli entry point delegates to deprecate_cmd."""

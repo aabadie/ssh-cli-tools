@@ -32,18 +32,23 @@ from iotlabcli.parser.common import _get_experiment_nodes_list
 import iotlabsshcli.open_linux
 
 
+def _shared_options(default: str | None = None) -> argparse.ArgumentParser:
+    """Options accepted before and after the name of the sub-command."""
+    parser = argparse.ArgumentParser(add_help=False, argument_default=default)
+    common.add_auth_arguments(parser, False)
+    parser.add_argument("-v", "--version", action="version", version=iotlabsshcli.__version__)
+    return parser
+
+
 def parse_options() -> argparse.ArgumentParser:
     """Parse command line option."""
-    parent_parser = argparse.ArgumentParser(add_help=False)
-    common.add_auth_arguments(parent_parser, False)
-    parent_parser.add_argument(
-        "-v", "--version", action="version", version=iotlabsshcli.__version__
-    )
-
     # We create top level parser
     parser = argparse.ArgumentParser(
-        parents=[parent_parser],
+        parents=[_shared_options()],
     )
+    # An option not given after the name of the sub-command has no value there:
+    # a default one would replace the value given before
+    parent_parser = _shared_options(argparse.SUPPRESS)
 
     common.add_expid_arg(parser)
     common.add_output_formatter(parser)
