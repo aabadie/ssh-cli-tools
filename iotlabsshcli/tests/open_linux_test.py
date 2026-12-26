@@ -159,7 +159,7 @@ def test_open_linux_run_script(scp: Any, run: Any, run_on_frontend: bool) -> Non
         _QUIT_SCRIPT_CMD.format(**script_data), with_proxy=not run_on_frontend
     )
     run.mock_calls[2].assert_called_with(
-        _RUN_SCRIPT_CMD.format(**script_data), use_pty=False, with_proxy=not run_on_frontend
+        _RUN_SCRIPT_CMD.format(**script_data), with_proxy=not run_on_frontend
     )
 
 

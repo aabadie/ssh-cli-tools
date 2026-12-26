@@ -125,6 +125,10 @@ def _check_all_nodes_processed(result: dict[str, list[str]]) -> bool:
 # default, we pass the key directly
 SSH_KEY = "~/.ssh/id_rsa" if os.getenv("IOT_LAB_FRONTEND_FQDN") else None
 
+# errors of a host that cannot be reached, or that refuses the connection
+# (asyncio.TimeoutError is an OSError since Python 3.11 only)
+CONNECTION_ERRORS = (asyncssh.Error, OSError, asyncio.TimeoutError)
+
 
 class OpenLinuxSsh:
     """Implement SSH API using asyncssh."""
@@ -136,26 +140,27 @@ class OpenLinuxSsh:
         self.groups = groups
         self.verbose = verbose
 
-    def run(self, command: str, with_proxy: bool = True, **kwargs: Any) -> dict[str, list[str]]:
+    def run(self, command: str, with_proxy: bool = True) -> dict[str, list[str]]:
         """Run ssh command on nodes, optionally through a proxy."""
         result = {"0": [], "1": []}
         for site, hosts in self.groups.items():
             proxy_host = site if with_proxy else None
             run_hosts = hosts if with_proxy else [site]
-            result_cmd = asyncio.run(
-                self._run_command(command, run_hosts, proxy_host=proxy_host, **kwargs)
-            )
+            result_cmd = asyncio.run(self._run_command(command, run_hosts, proxy_host=proxy_host))
             result = _extend_result(result, result_cmd)
         return _cleanup_result(result)
 
     def scp(self, src: str, dst: str) -> dict[str, list[str]]:
         """Copy file to SSH frontend via SFTP."""
+        # an error of the local file is raised, it is not the one of a host
+        with open(src, "rb"):
+            pass
         result = {"0": [], "1": []}
         for site in self.groups:
             try:
                 asyncio.run(self._copy_file(site, src, dst))
                 result["0"].append(site)
-            except (asyncssh.Error, OSError):
+            except CONNECTION_ERRORS:
                 result["1"].append(site)
         return _cleanup_result(result)
 
@@ -184,16 +189,19 @@ class OpenLinuxSsh:
         hosts: list[str],
         proxy_host: str | None = None,
         timeout: int = 10,
-        **kwargs: Any,
     ) -> dict[str, list[str]]:
         tasks = [
-            self._run_on_host(host, command, proxy_host=proxy_host, timeout=timeout, **kwargs)
+            self._run_on_host(host, command, proxy_host=proxy_host, timeout=timeout)
             for host in hosts
         ]
         outcomes = await asyncio.gather(*tasks, return_exceptions=True)
         result = {"0": [], "1": []}
         for host, outcome in zip(hosts, outcomes):
-            if isinstance(outcome, BaseException) or outcome[0] != 0:
+            if isinstance(outcome, BaseException):
+                if not isinstance(outcome, CONNECTION_ERRORS):
+                    raise outcome
+                result["1"].append(host)
+            elif outcome[0] != 0:
                 result["1"].append(host)
             else:
                 if self.verbose and outcome[1]:
@@ -208,7 +216,6 @@ class OpenLinuxSsh:
         command: str,
         proxy_host: str | None = None,
         timeout: int = 10,
-        **kwargs: Any,
     ) -> tuple[int, str]:
         ck = self._connect_kwargs(timeout)
         if proxy_host:
@@ -216,11 +223,11 @@ class OpenLinuxSsh:
                 proxy_host, username=self.config_ssh["user"], **ck
             ) as tunnel:
                 async with asyncssh.connect(host, username="root", tunnel=tunnel, **ck) as conn:
-                    result = await conn.run(command, **kwargs)
+                    result = await conn.run(command)
                     return result.exit_status, result.stdout or ""
         else:
             async with asyncssh.connect(host, username=self.config_ssh["user"], **ck) as conn:
-                result = await conn.run(command, **kwargs)
+                result = await conn.run(command)
                 return result.exit_status, result.stdout or ""
 
     async def _copy_file(self, site: str, src: str, dst: str) -> None:

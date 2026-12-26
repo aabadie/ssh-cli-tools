@@ -181,9 +181,7 @@ def run_script(
     # Try cleanup and kill any running script (don't check the result)
     ssh.run(_QUIT_SCRIPT_CMD.format(**script_data), with_proxy=not run_on_frontend)
     # Run script
-    result = ssh.run(
-        _RUN_SCRIPT_CMD.format(**script_data), with_proxy=not run_on_frontend, use_pty=False
-    )
+    result = ssh.run(_RUN_SCRIPT_CMD.format(**script_data), with_proxy=not run_on_frontend)
     for hosts in filter(None, failed_hosts):
         result.setdefault("1", []).extend(hosts)
     return {"run-script": result}

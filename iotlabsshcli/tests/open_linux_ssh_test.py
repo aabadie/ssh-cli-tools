@@ -24,14 +24,15 @@
 import asyncio
 import os
 import threading
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import asyncssh
-from pytest import mark
+from pytest import fixture, mark, raises
 
-from iotlabsshcli.open_linux import _nodes_grouped
+from iotlabsshcli.open_linux import _nodes_grouped, run_script
 from iotlabsshcli.sshlib import OpenLinuxSsh
 
 from .open_linux_test import _GRENOBLE_NODES, _ROOT_NODES, _SACLAY_NODES
@@ -83,8 +84,10 @@ def test_run(run_on_frontend: bool) -> None:
         assert ret == {"0": _SACLAY_NODES, "1": _GRENOBLE_NODES}
 
 
-def test_scp() -> None:
+def test_scp(tmp_path: Path) -> None:
     """Test copying a file to SSH frontend nodes."""
+    source = tmp_path / "test_src"
+    source.touch()
     config_ssh = {"user": "username", "exp_id": 123}
     groups = _nodes_grouped(_ROOT_NODES)
     node_ssh = OpenLinuxSsh(config_ssh, groups, verbose=True)
@@ -95,7 +98,7 @@ def test_scp() -> None:
         "iotlabsshcli.sshlib.open_linux_ssh.asyncssh.connect",
         return_value=conn,
     ):
-        ret = node_ssh.scp("test_src", "test_dst")
+        ret = node_ssh.scp(str(source), "test_dst")
 
     assert conn.start_sftp_client.call_count == 2
     assert set(ret["0"]) == {"saclay.iot-lab.info", "grenoble.iot-lab.info"}
@@ -110,30 +113,45 @@ def test_scp() -> None:
         "iotlabsshcli.sshlib.open_linux_ssh.asyncssh.connect",
         return_value=conn,
     ):
-        ret = node_ssh.scp("test_src", "test_dst")
+        ret = node_ssh.scp(str(source), "test_dst")
 
     assert set(ret["1"]) == {"saclay.iot-lab.info", "grenoble.iot-lab.info"}
     assert ret.get("0", []) == []
 
 
-class _NoAuthServer(asyncssh.SSHServer):  # pylint: disable=too-few-public-methods
-    """An SSH server that lets everyone in."""
+class _OpenServer(asyncssh.SSHServer):
+    """An SSH server that lets everyone in, and go through it."""
 
     def begin_auth(self, username: str) -> bool:
         """No authentication, whoever the user is."""
         del username
         return False
 
+    def connection_requested(self, *_: Any) -> bool:
+        """The nodes are reached through the SSH frontend."""
+        return True
 
-class _LocalSftp(threading.Thread):
-    """An SFTP server on the loopback, the home of its users in a directory."""
+
+class _LocalSsh(threading.Thread):
+    """SSH frontend and nodes on the loopback.
+
+    The files are copied in a directory, the commands are noted, not run.
+    """
 
     def __init__(self, home: Path) -> None:
         super().__init__(daemon=True)
         self.home = home
         self.port = 0
+        self.commands: list[str | None] = []
+        self.term_types: set[str | None] = set()
         self._loop = asyncio.new_event_loop()
         self._ready = threading.Event()
+
+    def _execute(self, process: asyncssh.SSHServerProcess) -> None:
+        """Note a command and the type of its terminal, None without terminal."""
+        self.commands.append(process.command)
+        self.term_types.add(process.term_type)
+        process.exit(0)
 
     def run(self) -> None:
         asyncio.set_event_loop(self._loop)
@@ -142,7 +160,8 @@ class _LocalSftp(threading.Thread):
                 "127.0.0.1",
                 0,
                 server_host_keys=[asyncssh.generate_private_key("ssh-ed25519")],
-                server_factory=_NoAuthServer,
+                server_factory=_OpenServer,
+                process_factory=self._execute,
                 sftp_factory=lambda chan: asyncssh.SFTPServer(chan, chroot=str(self.home)),
             )
         )
@@ -153,7 +172,7 @@ class _LocalSftp(threading.Thread):
         self._loop.run_until_complete(server.wait_closed())
         self._loop.close()
 
-    def __enter__(self) -> "_LocalSftp":
+    def __enter__(self) -> "_LocalSsh":
         self.start()
         assert self._ready.wait(10)
         return self
@@ -163,21 +182,14 @@ class _LocalSftp(threading.Thread):
         self.join(10)
 
 
-def test_scp_creates_the_remote_directory(tmp_path: Path) -> None:
-    """Test copying a file in a directory the SSH frontend does not have yet.
-
-    The first copy of an account: on a real SFTP server, a mock of it takes
-    any path.
-    """
-    source = tmp_path / "firmware.elf"
-    source.write_bytes(b"firmware")
+@fixture(name="local_ssh")
+def _local_ssh(tmp_path: Path) -> Iterator[_LocalSsh]:
+    """A real SSH server for all the hosts: a mock takes any path, any option."""
     home = tmp_path / "home"
     home.mkdir()
-    groups = {"saclay.iot-lab.info": ["node-a8-1.saclay.iot-lab.info"]}
-    node_ssh = OpenLinuxSsh({"user": "username", "exp_id": 123}, groups)
     connect = asyncssh.connect
 
-    with _LocalSftp(home) as server:
+    with _LocalSsh(home) as server:
 
         def local_connect(_: str, **kwargs: Any) -> Any:
             return connect("127.0.0.1", server.port, **kwargs)
@@ -186,13 +198,88 @@ def test_scp_creates_the_remote_directory(tmp_path: Path) -> None:
             "iotlabsshcli.sshlib.open_linux_ssh.asyncssh.connect",
             side_effect=local_connect,
         ):
-            first = node_ssh.scp(str(source), "shared/.iotlabsshcli/firmware.elf")
-            again = node_ssh.scp(str(source), "shared/.iotlabsshcli/firmware.elf")
+            yield server
+
+
+def test_scp_creates_the_remote_directory(local_ssh: _LocalSsh, tmp_path: Path) -> None:
+    """Test copying a file in a directory the SSH frontend does not have yet.
+
+    The first copy of an account.
+    """
+    source = tmp_path / "firmware.elf"
+    source.write_bytes(b"firmware")
+    groups = {"saclay.iot-lab.info": ["node-a8-1.saclay.iot-lab.info"]}
+    node_ssh = OpenLinuxSsh({"user": "username", "exp_id": 123}, groups)
+
+    first = node_ssh.scp(str(source), "shared/.iotlabsshcli/firmware.elf")
+    again = node_ssh.scp(str(source), "shared/.iotlabsshcli/firmware.elf")
 
     assert first == {"0": ["saclay.iot-lab.info"]}
-    assert (home / "shared" / ".iotlabsshcli" / "firmware.elf").read_bytes() == b"firmware"
+    copied = local_ssh.home / "shared" / ".iotlabsshcli" / "firmware.elf"
+    assert copied.read_bytes() == b"firmware"
     # the directory is there the next time
     assert again == first
+
+
+@mark.parametrize("run_on_frontend", [False, True])
+def test_run_script(local_ssh: _LocalSsh, tmp_path: Path, run_on_frontend: bool) -> None:
+    """Test running a script: copied, made executable, started in a screen."""
+    script = tmp_path / "script.sh"
+    script.write_text("#!/bin/bash\n")
+    site, node = "saclay.iot-lab.info", "node-a8-1.saclay.iot-lab.info"
+
+    result = run_script(
+        {"user": "username", "exp_id": 123}, [node], str(script), run_on_frontend=run_on_frontend
+    )
+
+    assert result == {"run-script": {"0": [site if run_on_frontend else node]}}
+    assert (local_ssh.home / "shared" / ".iotlabsshcli" / "script.sh").exists()
+    assert local_ssh.commands == [
+        "chmod +x shared/.iotlabsshcli/script.sh",
+        "screen -X -S username-123 quit",
+        "source /etc/profile && screen -S username-123 "
+        '-dm bash -c "shared/.iotlabsshcli/script.sh"',
+    ]
+    # without a terminal: it would end the script with the connection
+    assert local_ssh.term_types == {None}
+
+
+@mark.parametrize(
+    "error", [asyncssh.ConnectionLost("lost"), OSError("refused"), asyncio.TimeoutError()]
+)
+def test_run_host_not_reached(error: Exception, tmp_path: Path) -> None:
+    """Test that a host that cannot be reached is a failed one."""
+    source = tmp_path / "test_src"
+    source.touch()
+    node_ssh = OpenLinuxSsh({"user": "username", "exp_id": 123}, _nodes_grouped(_SACLAY_NODES))
+
+    with patch("iotlabsshcli.sshlib.open_linux_ssh.asyncssh.connect", side_effect=error):
+        assert node_ssh.run("test") == {"1": _SACLAY_NODES}
+        assert node_ssh.scp(str(source), "test_dst") == {"1": ["saclay.iot-lab.info"]}
+
+
+def test_scp_local_file_error(tmp_path: Path) -> None:
+    """Test that an error of the local file is not taken for a failed host."""
+    node_ssh = OpenLinuxSsh({"user": "username", "exp_id": 123}, _nodes_grouped(_SACLAY_NODES))
+
+    with patch(
+        "iotlabsshcli.sshlib.open_linux_ssh.asyncssh.connect", return_value=_make_conn()
+    ) as connect:
+        with raises(FileNotFoundError):
+            node_ssh.scp(str(tmp_path / "missing.elf"), "test_dst")
+
+    connect.assert_not_called()
+
+
+def test_run_other_error() -> None:
+    """Test that an error of the code is not taken for a failed host."""
+    node_ssh = OpenLinuxSsh({"user": "username", "exp_id": 123}, _nodes_grouped(_SACLAY_NODES))
+    conn = _make_conn()
+    conn.run.side_effect = TypeError("unexpected keyword argument")
+
+    with patch("iotlabsshcli.sshlib.open_linux_ssh.asyncssh.connect", return_value=conn):
+        with raises(TypeError):
+            node_ssh.run("test")
 
 
 def test_run_with_ssh_key() -> None:
