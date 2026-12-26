@@ -26,7 +26,7 @@ from typing import Any
 
 from iotlabcli import auth, helpers, rest
 from iotlabcli.helpers import deprecate_warn_cmd
-from iotlabcli.parser import common
+from iotlabcli.parser import common, views
 from iotlabcli.parser.common import _get_experiment_nodes_list
 
 import iotlabsshcli.open_linux
@@ -153,7 +153,22 @@ def parse_options() -> argparse.ArgumentParser:
     # nodes list or exclude list
     common.add_nodes_selection_list(reset_m3_parser)
 
+    common.add_json_to_commands(subparsers.choices.values())
+
     return parser
+
+
+def _nodes_results(answer: dict[str, dict[str, list[str]]]) -> common.RenderableType:
+    """What a person sees: the nodes per result, as they are given to -l."""
+    ((command, results),) = answer.items()
+    with_gateway = tuple(f"node-{name}" for name in NODES_WITH_GATEWAY)
+    nodes = {
+        code: [
+            host.removeprefix("node-") if host.startswith(with_gateway) else host for host in hosts
+        ]
+        for code, hosts in results.items()
+    }
+    return views.nodes_results(nodes, "success" if command == "wait-for-boot" else "done")
 
 
 def _hosts(api: rest.Api, exp_id: int, opts: argparse.Namespace) -> list[str]:
@@ -185,6 +200,7 @@ def open_linux_parse_and_run(opts: argparse.Namespace) -> dict[str, Any]:
 
     nodes = _hosts(api, exp_id, opts)
 
+    opts.view = _nodes_results
     command = opts.command
     res = None
     if command == "reset":

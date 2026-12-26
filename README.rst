@@ -59,33 +59,36 @@ Start an experiment, wait for it to be ready, wait for all nodes boot:
 .. code-block::
 
     $ iotlab-experiment submit -d 120 -l saclay,a8,1-10
-    {
-        "id": 65535
-    }
+    Experiment 65535 submitted
     $ iotlab-experiment wait
     Waiting that experiment 65535 gets in state Running
-    "Running"
+    Experiment 65535  Running
     $ iotlab-ssh wait-for-boot
+    8 success  saclay,a8,1-3+5-7+9-10
+    2 failed   saclay,a8,4+8
+
+**Note:** node-a8-4 and node-a8-8 are broken in Saclay.
+
+Get the result in JSON:
+.......................
+
+The scripts get the names of the hosts in JSON, in a pipe, a file or ``$(...)``.
+``--json`` prints it on a terminal too, ``--jmespath`` a part of it:
+
+.. code-block::
+
+    $ iotlab-ssh wait-for-boot --json -l saclay,a8,2-4
     {
         "wait-for-boot": {
             "0": [
                 "node-a8-2.saclay.iot-lab.info",
-                "node-a8-3.saclay.iot-lab.info",
-                "node-a8-5.saclay.iot-lab.info",
-                "node-a8-6.saclay.iot-lab.info",
-                "node-a8-7.saclay.iot-lab.info",
-                "node-a8-9.saclay.iot-lab.info",
-                "node-a8-10.saclay.iot-lab.info"
+                "node-a8-3.saclay.iot-lab.info"
             ],
             "1": [
-                "node-a8-4.saclay.iot-lab.info",
-                "node-a8-8.saclay.iot-lab.info"
+                "node-a8-4.saclay.iot-lab.info"
             ]
         }
     }
-
-
-**Note:** node-a8-4 and node-a8-8 are broken in Saclay.
 
 Flash a firmware on the co-microcontroller of the working nodes:
 ................................................................
@@ -93,19 +96,7 @@ Flash a firmware on the co-microcontroller of the working nodes:
 .. code-block::
 
     $ iotlab-ssh flash <firmware.elf> -l saclay,a8,2-3+5-7+9-10
-    {
-        "flash": {
-            "0": [
-                "node-a8-2.saclay.iot-lab.info",
-                "node-a8-3.saclay.iot-lab.info",
-                "node-a8-5.saclay.iot-lab.info",
-                "node-a8-6.saclay.iot-lab.info",
-                "node-a8-7.saclay.iot-lab.info",
-                "node-a8-9.saclay.iot-lab.info",
-                "node-a8-10.saclay.iot-lab.info"
-            ]
-        }
-    }
+    7 done  saclay,a8,2-3+5-7+9-10
 
 Reset the co-microcontroller of one node:
 .........................................
@@ -113,13 +104,7 @@ Reset the co-microcontroller of one node:
 .. code-block::
 
     $ iotlab-ssh reset -l saclay,a8,2
-    {
-        "reset": {
-            "0": [
-                "node-a8-2.saclay.iot-lab.info"
-            ]
-        }
-    }
+    1 done  saclay,a8,2
 
 Use the *--verbose* option to get the commands output:
 ......................................................
@@ -143,13 +128,7 @@ failed, are printed on the standard error.
     [node-a8-2.saclay.iot-lab.info]	Info : JTAG tap: stm32f1x.bs tap/device found: 0x06414041 (mfg: 0x020, part: 0x6414, ver: 0x0)
     [node-a8-2.saclay.iot-lab.info]	shutdown command invoked
     [node-a8-2.saclay.iot-lab.info]	Return Value: 0
-    {
-        "reset": {
-            "0": [
-                "node-a8-2.saclay.iot-lab.info"
-            ]
-        }
-    }
+    1 done  saclay,a8,2
 
 Run a command on two nodes:
 ...........................
@@ -159,14 +138,7 @@ Run a command on two nodes:
     $ iotlab-ssh --verbose run-cmd "uname -a" -l saclay,a8,2-3
     [node-a8-2.saclay.iot-lab.info]	Linux node-a8-2 3.18.5-iotlab+ #9 Thu Sep 1 16:17:22 CEST 2016 armv7l GNU/Linux
     [node-a8-3.saclay.iot-lab.info]	Linux node-a8-3 3.18.5-iotlab+ #9 Thu Sep 1 16:17:22 CEST 2016 armv7l GNU/Linux
-    {
-        "run-cmd": {
-            "0": [
-                "node-a8-2.saclay.iot-lab.info",
-                "node-a8-3.saclay.iot-lab.info"
-            ]
-        }
-    }
+    2 done  saclay,a8,2-3
 
 Run a command on SSH frontend:
 ..............................
@@ -175,13 +147,7 @@ Run a command on SSH frontend:
 
     $ iotlab-ssh --verbose run-cmd "uname -a" --frontend
     [saclay.iot-lab.info]	Linux saclay 3.16.0-4-amd64 #1 SMP Debian 3.16.36-1+deb8u1 (2016-09-03) x86_64 GNU/Linux
-    {
-        "run-cmd": {
-            "0": [
-                "saclay.iot-lab.info"
-            ]
-        }
-    }
+    1 done  saclay.iot-lab.info
 
 Copy file on SSH frontend homedir directory (~/shared/.iotlabsshcli):
 .....................................................................
@@ -189,21 +155,9 @@ Copy file on SSH frontend homedir directory (~/shared/.iotlabsshcli):
 .. code-block::
 
     $ iotlab-ssh copy-file test.tar.gz
-    {
-        "run-cmd": {
-            "0": [
-                "saclay.iot-lab.info"
-            ]
-        }
-    }
+    1 done  saclay.iot-lab.info
     $ iotlab-ssh run-cmd "tar -xzvf ~/shared/.iotlabsshcli/test.tar.gz -C ~/shared/.iotlabsshcli/" --frontend
-    {
-        "run-cmd": {
-            "0": [
-                "saclay.iot-lab.info"
-            ]
-        }
-    }
+    1 done  saclay.iot-lab.info
 
 **Note:** shared homedir directory is mounted (via NFS) by Linux nodes during experiment.
 
@@ -213,13 +167,7 @@ Run the script `/tmp/test.sh` on `node-a8-2` in saclay:
 .. code-block::
 
     $ iotlab-ssh run-script /tmp/test.sh -l saclay,a8,2
-    {
-        "run-script": {
-            "0": [
-                "node-a8-2.saclay.iot-lab.info"
-            ]
-        }
-    }
+    1 done  saclay,a8,2
 
 **Note:** a screen session is launched on the node
 to actually run the script and provide easy access to outputs if needed.

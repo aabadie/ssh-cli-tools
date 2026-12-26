@@ -1,6 +1,16 @@
 Changelog
 =========
 
+1.3.0
+-----
+
+- on a terminal, iotlab-ssh shows the nodes per result instead of the
+  JSON, as they are given to -l. Nothing changes for the scripts: the JSON is
+  printed in a pipe, a file or ``$(...)``, and with --jmespath or --format.
+  ``--json`` prints it on a terminal too: for a script that gives a terminal to
+  the commands (``ssh -t``)
+- iotlabcli 3.6.0 is needed
+
 1.2.4
 -----
 
