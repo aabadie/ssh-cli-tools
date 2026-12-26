@@ -31,6 +31,14 @@ from iotlabcli.parser.common import _get_experiment_nodes_list
 
 import iotlabsshcli.open_linux
 
+# The Linux nodes, known by their names. The one of an A8 or Raspberry Pi 3 node
+# is the name of its gateway: its Linux is on node-<name>, with a
+# co-microcontroller. The other nodes have neither, their Linux has their name
+# (node-custom-<id> without another one)
+NODES_WITH_GATEWAY = ("a8-", "rpi3-")
+NODES_WITHOUT_GATEWAY = ("jetson-", "rpi4-", "rpi5-", "node-")
+CO_MICROCONTROLLER_COMMANDS = ("flash", "reset", "flash-m3", "reset-m3")
+
 
 def _shared_options(default: str | None = None) -> argparse.ArgumentParser:
     """Options accepted before and after the name of the sub-command."""
@@ -148,6 +156,25 @@ def parse_options() -> argparse.ArgumentParser:
     return parser
 
 
+def _hosts(api: rest.Api, exp_id: int, opts: argparse.Namespace) -> list[str]:
+    """Hosts of the nodes a command is for, by default all the ones of the experiment."""
+    names, needed = NODES_WITH_GATEWAY + NODES_WITHOUT_GATEWAY, "Linux"
+    if opts.command in CO_MICROCONTROLLER_COMMANDS:
+        names, needed = NODES_WITH_GATEWAY, "a co-microcontroller"
+
+    selected = common.list_nodes(api, exp_id, opts.nodes_list, opts.exclude_nodes_list)
+    if opts.nodes_list is None and opts.exclude_nodes_list is None:
+        selected = _get_experiment_nodes_list(api, exp_id)
+
+    nodes = [node for node in selected if node.startswith(names)]
+    if not nodes:
+        raise ValueError(f"No node with {needed} selected in experiment {exp_id}")
+    if opts.nodes_list is not None and len(nodes) < len(selected):
+        ignored = len(selected) - len(nodes)
+        print(f"Nodes without {needed} ignored: {ignored}", file=sys.stderr)
+    return [f"node-{node}" if node.startswith(NODES_WITH_GATEWAY) else node for node in nodes]
+
+
 def open_linux_parse_and_run(opts: argparse.Namespace) -> dict[str, Any]:
     """Parse namespace 'opts' object."""
     user, passwd = auth.get_user_credentials(opts.username, opts.password)
@@ -156,14 +183,7 @@ def open_linux_parse_and_run(opts: argparse.Namespace) -> dict[str, Any]:
 
     config_ssh = {"user": user, "exp_id": exp_id}
 
-    nodes = common.list_nodes(api, exp_id, opts.nodes_list, opts.exclude_nodes_list)
-
-    # Only if nodes_list or exclude_nodes_list is not specify (nodes = [])
-    if not nodes:
-        nodes = _get_experiment_nodes_list(api, exp_id)
-
-    # Only keep Linux nodes
-    nodes = [f"node-{node}" for node in nodes if node.startswith("a8") or node.startswith("rpi3")]
+    nodes = _hosts(api, exp_id, opts)
 
     command = opts.command
     res = None

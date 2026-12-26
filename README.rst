@@ -5,7 +5,8 @@ SSH CLI Tools
 |PyPI| |CI| |Codecov|
 
 **SSH CLI Tools** provides a set of commands for interacting remotely and easily
-with IoT-Lab Linux nodes. See `here <https://www.iot-lab.info/docs/boards/iot-lab-a8-m3/>`_
+with IoT-Lab Linux nodes: A8, Raspberry Pi and Jetson. See
+`here <https://www.iot-lab.info/docs/boards/iot-lab-a8-m3/>`_
 to get more information on this kind of node.
 
 All available actions provided by **SSH CLI Tools** are available as sub-commands
@@ -16,8 +17,8 @@ The provided sub-commands are:
 =================== ==========================================================================================
  Sub-command        Function
 =================== ==========================================================================================
- **flash**           Flash the given firmware on the nodes co-microcontroller
- **reset**           Reset the nodes co-microcontroller
+ **flash**           Flash the given firmware on the nodes co-microcontroller (A8 and Raspberry Pi 3 nodes)
+ **reset**           Reset the nodes co-microcontroller (A8 and Raspberry Pi 3 nodes)
  **wait-for-boot**   Block the execution until all nodes have booted or maximum wait time has expired
  **run-script**      Run a given script in background (screen session) on the given nodes
  **run-cmd**         Run a command on the given nodes

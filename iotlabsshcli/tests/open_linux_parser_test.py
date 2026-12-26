@@ -21,6 +21,7 @@
 
 """Tests for iotlabsshcli.parser.open_linux package."""
 
+from io import StringIO
 from typing import Any
 from unittest.mock import Mock, patch
 
@@ -230,16 +231,12 @@ class TestMainNodeParser(MainMock):
 
     @patch("iotlabcli.parser.common.list_nodes")
     def test_run_unknown_function(self, list_nodes: Any) -> None:
-        # pylint:disable=unused-argument
         """Run the parser.node.main with an unknown function."""
-        parser = open_linux_parser.parse_options()
-        parser.command = "unknown-cmd"
-        parser.username = "username"
-        parser.password = "password"
-        parser.experiment_id = "experiment_id"
-        parser.nodes_list = []
-        parser.exclude_nodes_list = []
-        self.assertRaises(ValueError, open_linux_parser.open_linux_parse_and_run, parser)
+        list_nodes.return_value = self._nodes
+        opts = open_linux_parser.parse_options().parse_args(["reset", "-l", "saclay,a8,1-5"])
+        opts.command = "unknown-cmd"
+        with self.assertRaisesRegex(ValueError, "Unknown command unknown-cmd"):
+            open_linux_parser.open_linux_parse_and_run(opts)
 
     @patch("iotlabsshcli.open_linux.reset")
     @patch("iotlabcli.parser.common.list_nodes")
@@ -291,6 +288,95 @@ class TestMainNodeParser(MainMock):
         self.assertEqual(args[0], {"result": "test"})
         self.assertEqual(args[1], None)
         self.assertEqual(args[2], None)
+
+    @patch("iotlabsshcli.open_linux.run_cmd")
+    def test_nodes_of_experiment(self, run_cmd: Any) -> None:
+        """All the Linux nodes of the experiment, on the hosts of their Linux."""
+        nodes = ["m3-1", "a8-1", "rpi3-2", "jetson-nano-1", "jetson-orin-3", "rpi4-1"]
+        nodes += ["rpi5-1", "node-custom-7", "custom-4", "samr21-1"]
+        exp_nodes = {
+            "items": [{"network_address": f"{node}.saclay.iot-lab.info"} for node in nodes]
+        }
+        # an A8 or Raspberry Pi 3 node has the name of its gateway, the other
+        # Linux nodes have no gateway
+        hosts = ["node-a8-1", "node-rpi3-2", "jetson-nano-1", "jetson-orin-3", "rpi4-1"]
+        hosts += ["rpi5-1", "node-custom-7"]
+        run_cmd.return_value = {"run-cmd": {}}
+
+        with patch.object(self.api, "get_experiment_info", Mock(return_value=exp_nodes)):
+            with patch("sys.stderr", StringIO()) as stderr:
+                open_linux_parser.main(["run-cmd", "test"])
+
+        self.assertEqual(
+            run_cmd.call_args[0][1], [f"{host}.saclay.iot-lab.info" for host in hosts]
+        )
+        self.assertEqual(stderr.getvalue(), "")
+
+    @patch("iotlabsshcli.open_linux.run_cmd")
+    def test_nodes_without_linux(self, run_cmd: Any) -> None:
+        """Nodes without Linux given with -l: ignored, not without a word."""
+        run_cmd.return_value = {"run-cmd": {}}
+
+        with patch("sys.stderr", StringIO()) as stderr:
+            open_linux_parser.main(["run-cmd", "test", "-l", "saclay,m3,1-2", "-l", "saclay,a8,1"])
+
+        self.assertEqual(run_cmd.call_args[0][1], ["node-a8-1.saclay.iot-lab.info"])
+        self.assertEqual(stderr.getvalue(), "Nodes without Linux ignored: 2\n")
+
+    @patch("iotlabsshcli.open_linux.flash")
+    @patch("iotlabsshcli.open_linux.reset")
+    def test_nodes_with_co_microcontroller(self, reset: Any, flash: Any) -> None:
+        """flash and reset: the nodes without gateway have no co-microcontroller."""
+        reset.return_value = flash.return_value = {"result": {}}
+        nodes = [f"{node}.saclay.iot-lab.info" for node in ("a8-1", "jetson-nano-1", "rpi3-1")]
+        exp_nodes = {"items": [{"network_address": node} for node in nodes]}
+        hosts = ["node-a8-1.saclay.iot-lab.info", "node-rpi3-1.saclay.iot-lab.info"]
+
+        with patch.object(self.api, "get_experiment_info", Mock(return_value=exp_nodes)):
+            with patch("sys.stderr", StringIO()) as stderr:
+                open_linux_parser.main(["flash", "firmware.elf"])
+                open_linux_parser.main(["reset"])
+        self.assertEqual(flash.call_args[0][1], hosts)
+        self.assertEqual(reset.call_args[0][1], hosts)
+        self.assertEqual(stderr.getvalue(), "")
+
+        selected = ["-l", "saclay,a8,1", "-l", "saclay,jetson-nano,1"]
+        with patch("sys.stderr", StringIO()) as stderr:
+            open_linux_parser.main(["reset", *selected])
+        self.assertEqual(reset.call_args[0][1], hosts[:1])
+        self.assertEqual(stderr.getvalue(), "Nodes without a co-microcontroller ignored: 1\n")
+
+        flash.reset_mock()
+        with patch("sys.stderr", StringIO()) as stderr:
+            args = ["flash", "firmware.elf", "-l", "saclay,jetson-orin,1"]
+            self.assertRaises(SystemExit, open_linux_parser.main, args)
+        self.assertIn(
+            "error: No node with a co-microcontroller selected in experiment 123",
+            stderr.getvalue(),
+        )
+        flash.assert_not_called()
+
+    @patch("iotlabsshcli.open_linux.run_cmd")
+    def test_no_linux_node(self, run_cmd: Any) -> None:
+        """An error when the command has no node to run on."""
+        exp_nodes = {"items": [{"network_address": "m3-1.saclay.iot-lab.info"}]}
+        only_a8 = {"items": [{"network_address": "a8-1.saclay.iot-lab.info"}]}
+        run_cmd.return_value = {"run-cmd": {}}
+        for nodes, args in (
+            (exp_nodes, []),
+            (exp_nodes, ["-l", "saclay,m3,1"]),
+            # not all the nodes when they are all excluded
+            (only_a8, ["-e", "saclay,a8,1"]),
+        ):
+            with patch.object(self.api, "get_experiment_info", Mock(return_value=nodes)):
+                with patch("sys.stderr", StringIO()) as stderr:
+                    self.assertRaises(
+                        SystemExit, open_linux_parser.main, ["run-cmd", "test", *args]
+                    )
+            self.assertIn(
+                "error: No node with Linux selected in experiment 123", stderr.getvalue()
+            )
+        run_cmd.assert_not_called()
 
     def test_user_position(self) -> None:
         """-u and -p before the sub-command, after it, or not given."""
