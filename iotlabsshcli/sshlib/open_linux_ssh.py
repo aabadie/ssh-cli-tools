@@ -22,8 +22,9 @@
 
 import asyncio
 import os
+import sys
 import time
-from typing import Any
+from typing import Any, TextIO
 
 import asyncssh
 
@@ -140,6 +141,16 @@ class OpenLinuxSsh:
         self.groups = groups
         self.verbose = verbose
 
+    def _show(self, host: str, text: str, file: TextIO | None = None) -> None:
+        """With verbose, print each line after the name of its host."""
+        if self.verbose:
+            for line in text.splitlines():
+                print(f"[{host}]\t{line}", file=file)
+
+    def _show_error(self, host: str, error: BaseException) -> None:
+        """With verbose, tell why a host is a failed one."""
+        self._show(host, str(error) or type(error).__name__, sys.stderr)
+
     def run(self, command: str, with_proxy: bool = True) -> dict[str, list[str]]:
         """Run ssh command on nodes, optionally through a proxy."""
         result = {"0": [], "1": []}
@@ -160,7 +171,8 @@ class OpenLinuxSsh:
             try:
                 asyncio.run(self._copy_file(site, src, dst))
                 result["0"].append(site)
-            except CONNECTION_ERRORS:
+            except CONNECTION_ERRORS as error:
+                self._show_error(site, error)
                 result["1"].append(site)
         return _cleanup_result(result)
 
@@ -171,7 +183,10 @@ class OpenLinuxSsh:
         groups = self.groups.copy()
         while start_time + max_wait > time.time() and not _check_all_nodes_processed(groups):
             for site, hosts in groups.copy().items():
-                result_cmd = asyncio.run(self._run_command("uptime", hosts, proxy_host=site))
+                # the errors are the ones of nodes that have not booted yet
+                result_cmd = asyncio.run(
+                    self._run_command("uptime", hosts, proxy_host=site, show_errors=False)
+                )
                 groups[site] = result_cmd["1"]
                 groups = _cleanup_result(groups)
                 result = _extend_result(result, result_cmd)
@@ -189,6 +204,7 @@ class OpenLinuxSsh:
         hosts: list[str],
         proxy_host: str | None = None,
         timeout: int = 10,
+        show_errors: bool = True,
     ) -> dict[str, list[str]]:
         tasks = [
             self._run_on_host(host, command, proxy_host=proxy_host, timeout=timeout)
@@ -197,17 +213,16 @@ class OpenLinuxSsh:
         outcomes = await asyncio.gather(*tasks, return_exceptions=True)
         result = {"0": [], "1": []}
         for host, outcome in zip(hosts, outcomes):
-            if isinstance(outcome, BaseException):
-                if not isinstance(outcome, CONNECTION_ERRORS):
-                    raise outcome
+            if isinstance(outcome, CONNECTION_ERRORS):
+                if show_errors:
+                    self._show_error(host, outcome)
                 result["1"].append(host)
-            elif outcome[0] != 0:
-                result["1"].append(host)
+            elif isinstance(outcome, BaseException):
+                raise outcome
             else:
-                if self.verbose and outcome[1]:
-                    for line in outcome[1].splitlines():
-                        print(line)
-                result["0"].append(host)
+                self._show(host, outcome.stdout)
+                self._show(host, outcome.stderr, sys.stderr)
+                result["0" if outcome.exit_status == 0 else "1"].append(host)
         return result
 
     async def _run_on_host(
@@ -216,19 +231,17 @@ class OpenLinuxSsh:
         command: str,
         proxy_host: str | None = None,
         timeout: int = 10,
-    ) -> tuple[int, str]:
+    ) -> asyncssh.SSHCompletedProcess:
         ck = self._connect_kwargs(timeout)
         if proxy_host:
             async with asyncssh.connect(
                 proxy_host, username=self.config_ssh["user"], **ck
             ) as tunnel:
                 async with asyncssh.connect(host, username="root", tunnel=tunnel, **ck) as conn:
-                    result = await conn.run(command)
-                    return result.exit_status, result.stdout or ""
+                    return await conn.run(command)
         else:
             async with asyncssh.connect(host, username=self.config_ssh["user"], **ck) as conn:
-                result = await conn.run(command)
-                return result.exit_status, result.stdout or ""
+                return await conn.run(command)
 
     async def _copy_file(self, site: str, src: str, dst: str) -> None:
         ck = self._connect_kwargs()

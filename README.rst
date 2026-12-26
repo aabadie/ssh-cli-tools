@@ -123,10 +123,12 @@ Reset the co-microcontroller of one node:
 Use the *--verbose* option to get the commands output:
 ......................................................
 
+The errors of the commands and of the connections, the reasons why a node
+failed, are printed on the standard error.
+
 .. code-block::
 
     $ iotlab-ssh --verbose reset -l saclay,a8,2
-    Connecting via SSH proxy saclay.iot-lab.info:22 -> node-a8-2.saclay.iot-lab.info:22
     [node-a8-2.saclay.iot-lab.info]	Open On-Chip Debugger 0.9.0-dirty (2016-04-15-00:55)
     [node-a8-2.saclay.iot-lab.info]	Licensed under GNU GPL v2
     [node-a8-2.saclay.iot-lab.info] For bug reports, read
@@ -154,7 +156,6 @@ Run a command on two nodes:
 .. code-block::
 
     $ iotlab-ssh --verbose run-cmd "uname -a" -l saclay,a8,2-3
-    Connecting via SSH proxy saclay.iot-lab.info:22 -> node-a8-2.saclay.iot-lab.info:22
     [node-a8-2.saclay.iot-lab.info]	Linux node-a8-2 3.18.5-iotlab+ #9 Thu Sep 1 16:17:22 CEST 2016 armv7l GNU/Linux
     [node-a8-3.saclay.iot-lab.info]	Linux node-a8-3 3.18.5-iotlab+ #9 Thu Sep 1 16:17:22 CEST 2016 armv7l GNU/Linux
     {

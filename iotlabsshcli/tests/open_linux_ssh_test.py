@@ -30,7 +30,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import asyncssh
-from pytest import fixture, mark, raises
+from pytest import CaptureFixture, fixture, mark, raises
 
 from iotlabsshcli.open_linux import _nodes_grouped, run_script
 from iotlabsshcli.sshlib import OpenLinuxSsh
@@ -38,11 +38,12 @@ from iotlabsshcli.sshlib import OpenLinuxSsh
 from .open_linux_test import _GRENOBLE_NODES, _ROOT_NODES, _SACLAY_NODES
 
 
-def _make_conn(exit_status: int = 0, stdout: str = "test") -> MagicMock:
+def _make_conn(exit_status: int = 0, stdout: str = "test", stderr: str = "") -> MagicMock:
     """Return a mock asyncssh connection usable as an async context manager."""
     run_result = MagicMock()
     run_result.exit_status = exit_status
     run_result.stdout = stdout
+    run_result.stderr = stderr
 
     conn = MagicMock()
     conn.__aenter__ = AsyncMock(return_value=conn)
@@ -269,6 +270,81 @@ def test_scp_local_file_error(tmp_path: Path) -> None:
             node_ssh.scp(str(tmp_path / "missing.elf"), "test_dst")
 
     connect.assert_not_called()
+
+
+def _connect_to(hosts: dict[str, Any]) -> Any:
+    """Patch the connections: the one of each host, or its error."""
+
+    def connect(host: str, **_: Any) -> Any:
+        conn = hosts.get(host, _make_conn())
+        if isinstance(conn, Exception):
+            raise conn
+        return conn
+
+    return patch("iotlabsshcli.sshlib.open_linux_ssh.asyncssh.connect", side_effect=connect)
+
+
+def test_run_verbose(capsys: CaptureFixture[str]) -> None:
+    """Test the output of the commands, each line with the name of its host."""
+    ok, failed, off, slow = _SACLAY_NODES[:4]
+    hosts = {
+        ok: _make_conn(stdout="Linux\narmv7l\n"),
+        failed: _make_conn(127, stdout="before\n", stderr="sh: nope: not found\n"),
+        off: OSError("No route to host"),
+        slow: asyncio.TimeoutError(),
+    }
+    config_ssh = {"user": "username", "exp_id": 123}
+    expected = {"0": [ok], "1": [failed, off, slow]}
+
+    with _connect_to(hosts):
+        assert OpenLinuxSsh(config_ssh, _nodes_grouped(list(hosts))).run("test") == expected
+        assert capsys.readouterr() == ("", "")
+
+        node_ssh = OpenLinuxSsh(config_ssh, _nodes_grouped(list(hosts)), verbose=True)
+        assert node_ssh.run("test") == expected
+
+    out, err = capsys.readouterr()
+    assert out.splitlines() == [f"[{ok}]\tLinux", f"[{ok}]\tarmv7l", f"[{failed}]\tbefore"]
+    assert err.splitlines() == [
+        f"[{failed}]\tsh: nope: not found",
+        f"[{off}]\tNo route to host",
+        f"[{slow}]\tTimeoutError",
+    ]
+
+
+def test_scp_verbose(capsys: CaptureFixture[str], tmp_path: Path) -> None:
+    """Test that the reason of a failed copy is told."""
+    source = tmp_path / "test_src"
+    source.touch()
+    site = "saclay.iot-lab.info"
+    node_ssh = OpenLinuxSsh(
+        {"user": "username", "exp_id": 123}, _nodes_grouped(_SACLAY_NODES), verbose=True
+    )
+
+    with _connect_to({site: asyncssh.PermissionDenied("Permission denied")}):
+        assert node_ssh.scp(str(source), "test_dst") == {"1": [site]}
+
+    assert capsys.readouterr() == ("", f"[{site}]\tPermission denied\n")
+
+
+def test_wait_verbose(capsys: CaptureFixture[str]) -> None:
+    """Test that the nodes that have not booted yet are not errors."""
+    node = _SACLAY_NODES[0]
+    node_ssh = OpenLinuxSsh(
+        {"user": "username", "exp_id": 123}, _nodes_grouped([node]), verbose=True
+    )
+    answers = [OSError("Connection refused"), _make_conn(stdout=" 16:17 up 0 min\n")]
+
+    def connect(host: str, **_: Any) -> Any:
+        answer = answers.pop(0) if host == node else _make_conn()
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    with patch("iotlabsshcli.sshlib.open_linux_ssh.asyncssh.connect", side_effect=connect):
+        assert node_ssh.wait(120) == {"0": [node]}
+
+    assert capsys.readouterr() == (f"[{node}]\t 16:17 up 0 min\n", "")
 
 
 def test_run_other_error() -> None:
