@@ -206,11 +206,23 @@ class OpenLinuxSsh:
         timeout: int = 10,
         show_errors: bool = True,
     ) -> dict[str, list[str]]:
-        tasks = [
-            self._run_on_host(host, command, proxy_host=proxy_host, timeout=timeout)
-            for host in hosts
-        ]
-        outcomes = await asyncio.gather(*tasks, return_exceptions=True)
+        user = self.config_ssh["user"]
+        ck = self._connect_kwargs(timeout)
+        if proxy_host is None:
+            outcomes = await self._run_on_hosts(command, hosts, username=user, **ck)
+        else:
+            # one connection to the SSH frontend for all the nodes: it refuses
+            # some of them when they are many at once (MaxStartups of OpenSSH)
+            try:
+                async with asyncssh.connect(proxy_host, username=user, **ck) as tunnel:
+                    outcomes = await self._run_on_hosts(
+                        command, hosts, username="root", tunnel=tunnel, **ck
+                    )
+            except CONNECTION_ERRORS as error:
+                if show_errors:
+                    self._show_error(proxy_host, error)
+                return {"0": [], "1": list(hosts)}
+
         result = {"0": [], "1": []}
         for host, outcome in zip(hosts, outcomes):
             if isinstance(outcome, CONNECTION_ERRORS):
@@ -225,23 +237,17 @@ class OpenLinuxSsh:
                 result["0" if outcome.exit_status == 0 else "1"].append(host)
         return result
 
-    async def _run_on_host(
-        self,
-        host: str,
-        command: str,
-        proxy_host: str | None = None,
-        timeout: int = 10,
-    ) -> asyncssh.SSHCompletedProcess:
-        ck = self._connect_kwargs(timeout)
-        if proxy_host:
-            async with asyncssh.connect(
-                proxy_host, username=self.config_ssh["user"], **ck
-            ) as tunnel:
-                async with asyncssh.connect(host, username="root", tunnel=tunnel, **ck) as conn:
-                    return await conn.run(command)
-        else:
-            async with asyncssh.connect(host, username=self.config_ssh["user"], **ck) as conn:
+    @staticmethod
+    async def _run_on_hosts(
+        command: str, hosts: list[str], **kwargs: Any
+    ) -> list[asyncssh.SSHCompletedProcess | BaseException]:
+        """Result of a command on each host, or the error of its connection."""
+
+        async def run_on_host(host: str) -> asyncssh.SSHCompletedProcess:
+            async with asyncssh.connect(host, **kwargs) as conn:
                 return await conn.run(command)
+
+        return await asyncio.gather(*map(run_on_host, hosts), return_exceptions=True)
 
     async def _copy_file(self, site: str, src: str, dst: str) -> None:
         ck = self._connect_kwargs()

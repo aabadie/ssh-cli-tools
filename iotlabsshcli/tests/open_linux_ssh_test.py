@@ -312,6 +312,38 @@ def test_run_verbose(capsys: CaptureFixture[str]) -> None:
     ]
 
 
+def test_run_one_connection_to_the_frontend() -> None:
+    """Test that the nodes of a site share the connection to its SSH frontend.
+
+    An OpenSSH server refuses some connections when there are more than 10 at once.
+    """
+    node_ssh = OpenLinuxSsh({"user": "username", "exp_id": 123}, _nodes_grouped(_ROOT_NODES))
+
+    with _connect_to({}) as connect:
+        assert node_ssh.run("test") == {"0": sorted(_ROOT_NODES)}
+
+    users = {call.args[0]: call.kwargs["username"] for call in connect.call_args_list}
+    assert connect.call_count == len(users)
+    assert users == {
+        "saclay.iot-lab.info": "username",
+        "grenoble.iot-lab.info": "username",
+        **{node: "root" for node in _ROOT_NODES},
+    }
+
+
+def test_run_frontend_not_reached(capsys: CaptureFixture[str]) -> None:
+    """Test that all the nodes behind an SSH frontend that refuses the user are failed."""
+    node_ssh = OpenLinuxSsh(
+        {"user": "username", "exp_id": 123}, _nodes_grouped(_ROOT_NODES), verbose=True
+    )
+
+    with _connect_to({"saclay.iot-lab.info": asyncssh.PermissionDenied("Permission denied")}):
+        assert node_ssh.run("test") == {"0": _GRENOBLE_NODES, "1": _SACLAY_NODES}
+
+    # once, with the name of the frontend
+    assert capsys.readouterr().err == "[saclay.iot-lab.info]\tPermission denied\n"
+
+
 def test_scp_verbose(capsys: CaptureFixture[str], tmp_path: Path) -> None:
     """Test that the reason of a failed copy is told."""
     source = tmp_path / "test_src"
@@ -345,6 +377,20 @@ def test_wait_verbose(capsys: CaptureFixture[str]) -> None:
         assert node_ssh.wait(120) == {"0": [node]}
 
     assert capsys.readouterr() == (f"[{node}]\t 16:17 up 0 min\n", "")
+
+
+def test_wait_frontend_not_reached(capsys: CaptureFixture[str]) -> None:
+    """Test that the nodes behind an SSH frontend that does not answer are failed in the end."""
+    node_ssh = OpenLinuxSsh(
+        {"user": "username", "exp_id": 123}, _nodes_grouped(_SACLAY_NODES), verbose=True
+    )
+
+    with _connect_to({"saclay.iot-lab.info": OSError("Connection refused")}) as connect:
+        assert node_ssh.wait(1) == {"1": _SACLAY_NODES}
+
+    # asked again until the end, without a message each time
+    assert connect.call_count > 1
+    assert capsys.readouterr() == ("", "")
 
 
 def test_run_other_error() -> None:
