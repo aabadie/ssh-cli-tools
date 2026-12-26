@@ -1,6 +1,23 @@
 Changelog
 =========
 
+1.2.4
+-----
+
+- fix: run-script did not start the script and reported all the nodes as
+  failed, since 1.2.0
+- fix: a local file that does not exist is an error of flash, copy-file and
+  run-script, the nodes were reported as failed
+- fix: with more than 10 nodes, some of them were reported as failed at random:
+  the SSH frontend refuses a part of so many connections at once, there is one
+  for all the nodes
+- fix: -u and -p given before the sub-command were ignored
+- fix: --verbose prints the name of the node before each line, as before 1.2.0,
+  the output of the commands that fail and the errors of the connections
+- fix: the Jetson, Raspberry Pi 4 and 5 nodes were left out. flash and reset are
+  for the nodes with a co-microcontroller, A8 and Raspberry Pi 3
+- fix: a command without any node to run on is an error
+
 1.2.3
 -----
 
